@@ -47,11 +47,25 @@ func (e *downloadStatusError) Error() string {
 	return fmt.Sprintf("driver download returned HTTP %d: %s", e.code, e.status)
 }
 
+// teslaARM64Installer returns true if NVIDIA publishes the ARM64 installer for
+// the given driver version under tesla/ instead of XFree86/aarch64/.
+func teslaARM64Installer(version nvconf.DriverVersion) bool {
+	switch version {
+	case nvconf.NewDriverVersion(620, 70, 10):
+		return true
+	default:
+		return false
+	}
+}
+
 func driverURL(version nvconf.DriverVersion, arch string) (string, error) {
 	switch arch {
 	case archAMD64:
 		return fmt.Sprintf("https://us.download.nvidia.com/tesla/%s/NVIDIA-Linux-x86_64-%s.run", version, version), nil
 	case archARM64:
+		if teslaARM64Installer(version) {
+			return fmt.Sprintf("https://us.download.nvidia.com/tesla/%s/NVIDIA-Linux-aarch64-%s.run", version, version), nil
+		}
 		return fmt.Sprintf("https://us.download.nvidia.com/XFree86/aarch64/%s/NVIDIA-Linux-aarch64-%s.run", version, version), nil
 	default:
 		return "", fmt.Errorf("unsupported driver architecture %q", arch)
