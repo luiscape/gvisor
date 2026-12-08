@@ -29,6 +29,7 @@ import (
 	"gvisor.dev/gvisor/pkg/log"
 	"gvisor.dev/gvisor/pkg/marshal/primitive"
 	"gvisor.dev/gvisor/pkg/sentry/arch"
+	"gvisor.dev/gvisor/pkg/sentry/fsutil"
 	"gvisor.dev/gvisor/pkg/sentry/kernel"
 	"gvisor.dev/gvisor/pkg/sentry/kernel/auth"
 	"gvisor.dev/gvisor/pkg/sentry/memmap"
@@ -485,7 +486,7 @@ func frontendExportToDMABufFD[Params any, PtrParams hasFrontendFDAndStatusPtr[Pa
 
 	// The driver only allocates a dma-buf fd when the export succeeded.
 	if ioctlParams.GetStatus() == nvgpu.NV_OK && ioctlParams.GetFrontendFD() >= 0 {
-		sandboxFD, err := newDMABufFDWrapper(fi.t, ioctlParams.GetFrontendFD())
+		sandboxFD, err := newDMABufFDWrapper(fi.t, ioctlParams.GetFrontendFD(), dmaBufMmapDontFork(fi.fd.dev.nvp.version))
 		if err != nil {
 			return n, err
 		}
@@ -510,7 +511,8 @@ func frontendExportToDMABufFD[Params any, PtrParams hasFrontendFDAndStatusPtr[Pa
 
 // dmaBufFDWrapper wraps a host dma-buf fd returned by the NVIDIA driver's
 // export operation as an application FD. It implements vfs.DMABufProvider so
-// that rdmaproxy can recover the host fd to hand to ibv_reg_dmabuf_mr.
+// that rdmaproxy can recover the host fd to hand to ibv_reg_dmabuf_mr, and
+// memmap.Mappable so that the application can mmap the dma-buf.
 //
 // +stateify savable
 type dmaBufFDWrapper struct {
@@ -518,8 +520,18 @@ type dmaBufFDWrapper struct {
 	vfs.FileDescriptionDefaultImpl
 	vfs.DentryMetadataFileDescriptionImpl
 	vfs.NoLockFD
+	memmap.MappableNoTrackMappings
+	memmap.MappableNoHugepages
 
 	hostFD int32
+
+	// dontFork is true if application mappings of the dma-buf are not
+	// inherited across fork. It is immutable.
+	dontFork bool
+
+	// memmapFile owns hostFD. It closes hostFD when the wrapper is released
+	// and no mappings of the dma-buf remain.
+	memmapFile fsutil.MmapNoInternalFile
 }
 
 // DMABufHostFD implements vfs.DMABufProvider.DMABufHostFD.
@@ -529,17 +541,19 @@ func (fd *dmaBufFDWrapper) DMABufHostFD() int {
 
 // Release implements vfs.FileDescriptionImpl.Release.
 func (fd *dmaBufFDWrapper) Release(ctx context.Context) {
-	unix.Close(int(fd.hostFD))
+	fd.memmapFile.MmapFileRefs.Closer = &fd.memmapFile
+	fd.memmapFile.MappableRelease() // eventually closes fd.hostFD
 }
 
 // newDMABufFDWrapper takes ownership of hostFD, wraps it in an application
 // FileDescription and installs it in t's FD table. It returns the application
 // FD number.
-func newDMABufFDWrapper(t *kernel.Task, hostFD int32) (int32, error) {
+func newDMABufFDWrapper(t *kernel.Task, hostFD int32, dontFork bool) (int32, error) {
 	vfsObj := t.Kernel().VFS()
 	vd := vfsObj.NewAnonVirtualDentry("[nvidia-dmabuf]")
 	defer vd.DecRef(t)
-	w := &dmaBufFDWrapper{hostFD: hostFD}
+	w := &dmaBufFDWrapper{hostFD: hostFD, dontFork: dontFork}
+	w.memmapFile.SetFD(int(hostFD))
 	if err := w.vfsfd.Init(w, linux.O_RDWR, t.Credentials(), vd.Mount(), vd.Dentry(), &vfs.FileDescriptionOptions{
 		UseDentryMetadata: true,
 	}); err != nil {

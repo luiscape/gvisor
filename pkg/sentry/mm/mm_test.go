@@ -725,6 +725,42 @@ func TestForkSkipsDontForkMappings(t *testing.T) {
 	}
 }
 
+// TestForkSkipsMMapOptsDontFork tests that Fork does not give the child
+// mappings created with MMapOpts.DontFork.
+func TestForkSkipsMMapOptsDontFork(t *testing.T) {
+	ctx := contexttest.Context(t)
+	mm := testMemoryManager(ctx, t)
+	defer mm.DecUsers(ctx)
+
+	addr, err := mm.MMap(ctx, memmap.MMapOpts{
+		Length:   pageSize,
+		Private:  true,
+		Perms:    hostarch.ReadWrite,
+		MaxPerms: hostarch.AnyAccess,
+		DontFork: true,
+	})
+	if err != nil {
+		t.Fatalf("MMap got err %v want nil", err)
+	}
+	buf := make([]byte, hostarch.PageSize)
+	if _, err := mm.CopyOut(ctx, addr, buf, usermem.IOOpts{}); err != nil {
+		t.Fatalf("CopyOut got err %v want nil", err)
+	}
+
+	mm2, err := mm.Fork(ctx)
+	if err != nil {
+		t.Fatalf("Fork got err %v want nil", err)
+	}
+	defer mm2.DecUsers(ctx)
+
+	if _, err := mm2.CopyIn(ctx, addr, buf, usermem.IOOpts{}); !linuxerr.Equals(linuxerr.EFAULT, err) {
+		t.Errorf("child CopyIn of DontFork mapping got err %v want EFAULT", err)
+	}
+	if _, err := mm.CopyIn(ctx, addr, buf, usermem.IOOpts{}); err != nil {
+		t.Errorf("parent CopyIn of DontFork mapping got err %v want nil", err)
+	}
+}
+
 // testMemoryManagerWithExhaustibleMemory returns a MemoryManager whose memory
 // file is backed by a new memfd, and a function that exhausts the memory file
 // by sealing the memfd against growth and allocating all of its free pages,

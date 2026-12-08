@@ -43,6 +43,7 @@ go_library(
     name = "nvproxy",
     srcs = [
         "capset_usage.go",
+        "dmabuf_mmap.go",
         "fds_mutex.go",
         "frontend.go",
         "frontend_mmap.go",

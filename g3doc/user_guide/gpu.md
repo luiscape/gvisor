@@ -268,8 +268,10 @@ the `ioctl_sniffer` tool.
 
 All nvproxy functionality is supported on systrap and ptrace platforms.
 [cudaMallocManaged() is currently flaky on the KVM platform due to limitations
-regarding virtual memory layout](https://github.com/gvisor/gvisor/issues/11436);
-all other nvproxy functionality is supported on the KVM platform.
+regarding virtual memory layout](https://github.com/gvisor/gvisor/issues/11436).
+`mmap(2)` of dma-buf file descriptors exported from GPU memory (for example, by
+the dma-buf backend of GDRCopy) is not supported on the KVM platform. All other
+nvproxy functionality is supported on the KVM platform.
 
 ### Debugging
 
